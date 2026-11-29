@@ -113,17 +113,7 @@ func New(cfg *config.Config, logger *slog.Logger) (_ *App, err error) {
 	libSvc := library.New(store.Client, driveSvc, taskSvc, images, library.Options{
 		ExportManager: exportMgr,
 		Sources:       sourceSvc.LibrarySources,
-		LocalSources: func(ctx context.Context) ([]library.LocalScanTarget, error) {
-			targets, err := sourceSvc.LocalTargets(ctx)
-			if err != nil {
-				return nil, err
-			}
-			result := make([]library.LocalScanTarget, 0, len(targets))
-			for _, target := range targets {
-				result = append(result, library.LocalScanTarget{Path: target.Path, MetadataOnly: target.MetadataOnly})
-			}
-			return result, nil
-		},
+		LocalSources:  sourceSvc.LocalTargets,
 	})
 	javbusClient, err := javbus.New(javbus.Options{Proxy: networkSvc.ProxyManager()})
 	if err != nil {
@@ -164,6 +154,7 @@ func New(cfg *config.Config, logger *slog.Logger) (_ *App, err error) {
 		providers.NewOnePondo(proxy),
 		providers.NewCodeAV(proxy),
 		providers.NewJav321(proxy),
+		providers.NewAvmoo(proxy),
 		providers.NewTokyoHot(proxy),
 		providers.NewHeydouga(proxy),
 		providers.NewCaribbeancom(proxy),
@@ -193,7 +184,23 @@ func New(cfg *config.Config, logger *slog.Logger) (_ *App, err error) {
 		cfg.DataDir,
 		netx.NewSafeDownloadClient(networkSvc.ProxyManager(), 30*time.Second),
 		actors.NewAVLeague(networkSvc.ProxyManager()),
+		actors.NewMinNano(networkSvc.ProxyManager()),
 	)
+	// Re-fetch provider aliases once for profiles enriched before aliases were
+	// captured; their next detail view then merges any profile they identify.
+	// Run this before reconciliation, which adds aliases of its own.
+	if reset, err := actorsSvc.BackfillActorAliases(ctx); err != nil {
+		logger.Warn("queue actor alias backfill failed", "error", err)
+	} else if reset > 0 {
+		logger.Info("queued actor alias backfill", "profiles", reset)
+	}
+	// Split compound provider names and merge profiles whose spellings overlap
+	// before any scrape can link new actors to a stale duplicate.
+	if merged, err := actorsSvc.ReconcileIdentities(ctx); err != nil {
+		logger.Warn("reconcile actor identities failed", "error", err)
+	} else if merged > 0 {
+		logger.Info("merged duplicate actor profiles", "count", merged)
+	}
 	monitorSvc := monitor.New(store.Client, catalogueSvc, fanza, followedActor(actorsSvc), taskSvc)
 	syncActors := cfg.EmbySyncActors
 	embySvc, err := emby.NewService(ctx, store.Client, emby.Config{
@@ -245,6 +252,7 @@ func New(cfg *config.Config, logger *slog.Logger) (_ *App, err error) {
 		STRM:           strm.New(store.Client, driveSvc),
 		Tasks:          &taskViews{Service: taskSvc, database: store.Client, library: libSvc},
 		Artwork:        scrapeSvc,
+		Images:         images,
 		Maintenance:    maintenanceSvc,
 		Logs:           maintenanceSvc,
 		Network:        networkSvc,
@@ -317,7 +325,7 @@ func (a *App) Run(ctx context.Context) error {
 		})
 	}
 	workers.Go(func() {
-		tasks.RunPeriodic(ctx, a.logger, "sync 115 offline tasks", offlineSyncInterval, nil, a.offline.Sync)
+		tasks.RunPeriodic(ctx, a.logger, "sync 115 offline tasks", offlineSyncInterval, a.offline.Pending(), a.offline.Sync)
 	})
 	workers.Go(func() {
 		tasks.RunPeriodic(ctx, a.logger, "monitor", monitorCheckInterval, nil, a.monitors.Check)

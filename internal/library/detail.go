@@ -5,10 +5,9 @@ import (
 	"fmt"
 
 	"github.com/ppxb/miyabi/internal/domain"
-	subtitlemeta "github.com/ppxb/miyabi/internal/domain/subtitle"
 	"github.com/ppxb/miyabi/internal/ent"
 	"github.com/ppxb/miyabi/internal/ent/movie"
-	"github.com/ppxb/miyabi/internal/magnet"
+	"github.com/ppxb/miyabi/internal/movieflags"
 	"github.com/ppxb/miyabi/internal/nfo"
 )
 
@@ -51,7 +50,7 @@ func (s *Service) Movie(ctx context.Context, id int) (MovieDetail, error) {
 	}
 	for _, person := range doc.Actors {
 		detail.Actors = append(detail.Actors, domain.Actor{Provider: person.Provider, ID: person.ID,
-			Name: person.Name, NameZHT: person.NameZHT, Gender: person.Gender})
+			Name: person.Name, Gender: person.Gender})
 	}
 	for _, tag := range doc.Tags {
 		detail.Tags = append(detail.Tags, domain.Tag{Provider: tag.Provider, ID: tag.ID,
@@ -66,44 +65,27 @@ func (s *Service) Movie(ctx context.Context, id int) (MovieDetail, error) {
 	if doc.Director.Name != "" {
 		detail.Director = &domain.Director{Provider: doc.Director.Provider, ID: doc.Director.ID, Name: doc.Director.Name}
 	}
-	for i := range previewCandidates(doc) {
+	candidates := previewCandidates(doc)
+	for i, candidate := range candidates {
 		url := fmt.Sprintf("/api/library/movies/%d/previews/%d?v=%d", record.ID, i, record.UpdatedAt.UnixMilli())
-		detail.PreviewImages = append(detail.PreviewImages, domain.PreviewImage{Original: url, Thumbnail: url})
+		thumbnail := url
+		if candidate.Thumbnail != "" && candidate.Thumbnail != candidate.URL {
+			thumbnail = url + "&thumb=1"
+		}
+		detail.PreviewImages = append(detail.PreviewImages, domain.PreviewImage{Original: url, Thumbnail: thumbnail})
 	}
 	detail.HasPreview = len(detail.PreviewImages) > 0
-	// Derive the Chinese-subtitle flag from file and local subtitle names so it
-	// survives metadata rescrapes and needs no dedicated column.
-	files, err := record.QueryFiles().All(ctx)
+	// Derive the display flags from indexed files and subtitles so they survive
+	// metadata rescrapes and match the library lists.
+	providers, mounted := sourceBadgeMaps(s.mergeSources(ctx, s.mountList(ctx)))
+	flags, err := movieflags.Load(ctx, s.database, []int{record.ID}, providers, mounted)
 	if err != nil {
 		return MovieDetail{}, err
 	}
-	for _, file := range files {
-		if file.AccountID != "" && file.AccountID != domain.LocalAccountID {
-			detail.Source = "115"
-		}
-		if !detail.HasSubtitle && subtitlemeta.HasChineseSubtitle(file.Name) {
-			detail.HasSubtitle = true
-		}
-		inf := magnet.Infer(file.Name)
-		if inf.HasUncensored {
-			detail.HasUncensored = true
-		}
-		if inf.HasCracked {
-			detail.HasCracked = true
-		}
-	}
-	if !detail.HasSubtitle {
-		tracks, err := record.QuerySubtitles().All(ctx)
-		if err != nil {
-			return MovieDetail{}, err
-		}
-		for _, track := range tracks {
-			if subtitlemeta.HasChineseSubtitle(track.Name) {
-				detail.HasSubtitle = true
-				break
-			}
-		}
-	}
+	detail.Source = flags.Source[record.ID]
+	detail.HasSubtitle = flags.HasSubtitle[record.ID]
+	detail.HasUncensored = flags.HasUncensored[record.ID]
+	detail.HasCracked = flags.HasCracked[record.ID]
 	return detail, nil
 }
 

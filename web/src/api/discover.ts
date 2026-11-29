@@ -26,7 +26,6 @@ export type Actor = {
   provider?: string
   id: string
   name: string
-  name_zht: string
   gender: string
   avatar: string
 }
@@ -119,6 +118,9 @@ export function useDiscoverMovies(params: BrowseMoviesParams) {
   return useQuery({
     queryKey: discoverKeys.movies(params),
     placeholderData: keepPreviousData,
+    // Matches the server's one-minute list cache: revisiting a page or tab
+    // reuses the response instead of asking again.
+    staleTime: 60_000,
     queryFn: ({ signal }) =>
       apiGet<DiscoverMovie[]>(
         '/api/discover/movies',
@@ -172,8 +174,9 @@ function cardToDetail(movie: DiscoverMovie): DiscoverMovieDetail {
 
 // JavDB magnets join only when the movie's JavDB id is known: from a cached
 // catalogue card here, or from the library record on the server.
-export function useDiscoverMagnets(id: string, code?: string) {
-  const javdbID = findCachedJavdbID(useQueryClient(), id)
+export function useDiscoverMagnets(id: string, code?: string, knownJavdbID?: string) {
+  const client = useQueryClient()
+  const javdbID = knownJavdbID ?? findCachedJavdbID(client, id)
   return useQuery({
     queryKey: discoverKeys.magnets(id, code, javdbID),
     queryFn: ({ signal }) =>

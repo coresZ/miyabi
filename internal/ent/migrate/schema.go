@@ -16,7 +16,6 @@ var (
 		{Name: "provider", Type: field.TypeString},
 		{Name: "source_id", Type: field.TypeString},
 		{Name: "name", Type: field.TypeString},
-		{Name: "name_zht", Type: field.TypeString, Nullable: true},
 		{Name: "gender", Type: field.TypeEnum, Enums: []string{"female", "male", "unknown"}, Default: "unknown"},
 		{Name: "avatar", Type: field.TypeString, Nullable: true},
 		{Name: "actor_profile", Type: field.TypeInt, Nullable: true},
@@ -29,7 +28,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "actors_actor_profiles_profile",
-				Columns:    []*schema.Column{ActorsColumns[9]},
+				Columns:    []*schema.Column{ActorsColumns[8]},
 				RefColumns: []*schema.Column{ActorProfilesColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
@@ -43,7 +42,7 @@ var (
 			{
 				Name:    "actor_actor_profile",
 				Unique:  false,
-				Columns: []*schema.Column{ActorsColumns[9]},
+				Columns: []*schema.Column{ActorsColumns[8]},
 			},
 		},
 	}
@@ -110,7 +109,6 @@ var (
 		{Name: "updated_at", Type: field.TypeTime},
 		{Name: "match_key", Type: field.TypeString, Unique: true},
 		{Name: "name", Type: field.TypeString},
-		{Name: "name_zht", Type: field.TypeString, Nullable: true},
 		{Name: "gender", Type: field.TypeEnum, Enums: []string{"female", "male", "unknown"}, Default: "unknown"},
 		{Name: "avatar", Type: field.TypeString, Nullable: true},
 		{Name: "summary", Type: field.TypeString, Nullable: true},
@@ -124,6 +122,7 @@ var (
 		{Name: "skill", Type: field.TypeString, Nullable: true},
 		{Name: "debut_date", Type: field.TypeString, Nullable: true},
 		{Name: "source_url", Type: field.TypeString, Nullable: true},
+		{Name: "source_urls", Type: field.TypeJSON, Nullable: true},
 		{Name: "enriched_at", Type: field.TypeTime, Nullable: true},
 	}
 	// ActorProfilesTable holds the schema information for the "actor_profiles" table.
@@ -264,6 +263,11 @@ var (
 				Columns: []*schema.Column{MoviesColumns[1], MoviesColumns[0]},
 			},
 			{
+				Name:    "movie_release_date_id",
+				Unique:  false,
+				Columns: []*schema.Column{MoviesColumns[7], MoviesColumns[0]},
+			},
+			{
 				Name:    "movie_rating10_id",
 				Unique:  false,
 				Columns: []*schema.Column{MoviesColumns[16], MoviesColumns[0]},
@@ -318,6 +322,7 @@ var (
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "updated_at", Type: field.TypeTime},
 		{Name: "account_id", Type: field.TypeString, Unique: true},
+		{Name: "provider", Type: field.TypeString, Default: "115"},
 		{Name: "access_token", Type: field.TypeString, Default: ""},
 		{Name: "refresh_token", Type: field.TypeString, Default: ""},
 		{Name: "expires_at", Type: field.TypeTime, Nullable: true},

@@ -1,8 +1,7 @@
 import { ListChecksIcon } from 'lucide-react'
 
 import { InlineError } from '@/components/error-state'
-import { Skeleton } from '@/components/ui/skeleton'
-import { SettingRow, SettingsSection } from '@/features/settings/shared'
+import { SettingRow, SettingsLoading, SettingsSection } from '@/features/settings/shared'
 import { LibraryPauseButton } from '@/features/tasks/library-pause-button'
 import { ScanProgressView } from '@/features/tasks/scan-progress'
 import { useTaskConnection } from '@/features/tasks/task-events'
@@ -13,11 +12,7 @@ export function TasksSection() {
   const connection = useTaskConnection()
 
   return (
-    <SettingsSection icon={<ListChecksIcon className="size-4" />} title="任务">
-      <SettingRow title="媒体库进度" description="管理同步与重建进度">
-        {active ? <LibraryPauseButton paused={!!active.paused} /> : null}
-      </SettingRow>
-      {tasks.isPending ? <Skeleton className="h-4 w-40" /> : null}
+    <SettingsSection icon={<ListChecksIcon />} title="任务">
       {tasks.isError ? (
         <InlineError
           onRetry={connection.reconnect}
@@ -27,13 +22,17 @@ export function TasksSection() {
           无法读取任务，请启动后端服务后重试。
         </InlineError>
       ) : null}
+      <SettingRow title="媒体库进度" description="管理同步与重建进度">
+        {active && <LibraryPauseButton paused={!!active.paused} />}
+      </SettingRow>
+      {tasks.isPending && <SettingsLoading />}
       {scans?.length === 0 ? (
         <p className="text-xs text-muted-foreground">还没有媒体库任务。</p>
       ) : null}
       <div className="divide-y divide-border">
         {scans?.slice(0, 3).map(task => (
           <div key={task.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
-            {task.movie_id ? <p className="text-sm">{task.code} · 重新刮削</p> : null}
+            {task.movie_id ? <p>重新刮削 {task.code}</p> : null}
             <ScanProgressView task={task} />
             <p className="text-xs text-muted-foreground">
               {new Date(task.created_at).toLocaleString('zh-CN')}

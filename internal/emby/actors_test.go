@@ -33,7 +33,7 @@ func TestActorSync_FindAvatarFallsBackToJavDBMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	store.Client.Actor.Create().SetProvider("javdb").SetSourceID("actor-1").SetName("三上悠亜").SetNameZht("三上悠亞").
+	store.Client.Actor.Create().SetProvider("javdb").SetSourceID("actor-1").SetName("三上悠亜").
 		SetAvatar("https://c0.jdbstatic.com/avatars/actor-1.jpg").ExecX(t.Context())
 
 	svc := &actorSync{db: store.Client}
@@ -44,12 +44,62 @@ func TestActorSync_FindAvatarFallsBackToJavDBMedia(t *testing.T) {
 		}
 		return want, nil
 	})
-	got, found, err := svc.findAvatar(t.Context(), nil, media, "三上悠亞")
+	got, found, err := svc.findAvatar(t.Context(), nil, media, "三上悠亜")
 	if err != nil || !found || got.ContentType != want.ContentType || !bytes.Equal(got.Body, want.Body) {
 		t.Fatalf("findAvatar = %+v, %v", got, found)
 	}
 	if _, found, err := svc.findAvatar(t.Context(), nil, media, "未知演员"); found || err != nil {
 		t.Fatal("unknown actor produced an avatar")
+	}
+}
+
+func TestActorSync_FindAvatarSkipsEmptyAvatarRows(t *testing.T) {
+	store, err := database.Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	store.Client.Actor.Create().SetProvider("javdb").SetSourceID("empty-avatar").SetName("Fixture Actor").SetAvatar("").ExecX(t.Context())
+	store.Client.Actor.Create().SetProvider("avmoo").SetSourceID("with-avatar").SetName("Fixture Actor").
+		SetAvatar("https://file.netcdn.space/avatar/fixture.jpg").ExecX(t.Context())
+
+	svc := &actorSync{db: store.Client}
+	media := mediaFetcherFunc(func(_ context.Context, rawURL string) (domain.Media, error) {
+		if rawURL != "https://file.netcdn.space/avatar/fixture.jpg" {
+			t.Errorf("fetched %q", rawURL)
+		}
+		return domain.Media{ContentType: "image/jpeg", Body: []byte("avatar")}, nil
+	})
+	got, found, err := svc.findAvatar(t.Context(), nil, media, "Fixture Actor")
+	if err != nil || !found || string(got.Body) != "avatar" {
+		t.Fatalf("findAvatar = %+v, found=%v err=%v", got, found, err)
+	}
+}
+
+func TestActorSync_FindAvatarTriesLaterActorRows(t *testing.T) {
+	store, err := database.Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	store.Client.Actor.Create().SetProvider("javdb").SetSourceID("broken-avatar").SetName("Fallback Actor").
+		SetAvatar("https://broken.example/avatar.jpg").ExecX(t.Context())
+	store.Client.Actor.Create().SetProvider("avmoo").SetSourceID("working-avatar").SetName("Fallback Actor").
+		SetAvatar("https://file.netcdn.space/avatar/fallback.jpg").ExecX(t.Context())
+
+	svc := &actorSync{db: store.Client}
+	media := mediaFetcherFunc(func(_ context.Context, rawURL string) (domain.Media, error) {
+		if rawURL == "https://broken.example/avatar.jpg" {
+			return domain.Media{}, errors.New("broken avatar")
+		}
+		if rawURL != "https://file.netcdn.space/avatar/fallback.jpg" {
+			t.Errorf("fetched %q", rawURL)
+		}
+		return domain.Media{ContentType: "image/jpeg", Body: []byte("fallback")}, nil
+	})
+	got, found, err := svc.findAvatar(t.Context(), nil, media, "Fallback Actor")
+	if err != nil || !found || string(got.Body) != "fallback" {
+		t.Fatalf("findAvatar = %+v, found=%v err=%v", got, found, err)
 	}
 }
 
@@ -86,7 +136,7 @@ func TestActorSync_NegativeCache(t *testing.T) {
 	}
 
 	// Now add actor to DB
-	store.Client.Actor.Create().SetProvider("javdb").SetSourceID("act-new").SetName(actorName).SetNameZht(actorName).
+	store.Client.Actor.Create().SetProvider("javdb").SetSourceID("act-new").SetName(actorName).
 		SetAvatar("https://example.com/avatar.jpg").ExecX(t.Context())
 
 	// Second lookup: hits negative cache, does not query DB or media fetcher
