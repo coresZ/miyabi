@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,7 +76,7 @@ func TestRefreshAcceptsCompleteOfficialDataWhenJavDBFails(t *testing.T) {
 
 func TestSourceFailuresExposeOnlySourceNamesAndKeepDiagnosticCauses(t *testing.T) {
 	cause := &domain.RetryError{Cause: errors.New("Get https://source.example/private/path: proxyconnect tcp: connection refused")}
-	for _, names := range [][]string{{"pacopacomama"}, {"pacopacomama", "heyzo"}} {
+	for _, names := range [][]string{{"fanza"}, {"fanza", "javdb"}} {
 		t.Run(strings.Join(names, "+"), func(t *testing.T) {
 			var sources []Source
 			for _, name := range names {
@@ -83,9 +84,6 @@ func TestSourceFailuresExposeOnlySourceNamesAndKeepDiagnosticCauses(t *testing.T
 					return domain.MovieMetadata{}, cause
 				}})
 			}
-			sources = append(sources, &sourceStub{id: "javdb", fetch: func(context.Context, string) (domain.MovieMetadata, error) {
-				return domain.MovieMetadata{}, ErrNotFound
-			}})
 			s := newTestService(t, sources...)
 			_, err := s.Resolve(t.Context(), domain.MovieRef{Code: "042126_100", Refresh: true})
 			want := "刮削来源查询失败: " + strings.Join(names, "、") + "，请检查网络和代理设置"
@@ -275,6 +273,165 @@ func TestJavDBHonorsSavedSwitch(t *testing.T) {
 	}
 }
 
+// Actor names are deduplicated across sources, so the confirmed actress list
+// must survive the merge on the movie metadata itself.
+func TestResolveKeepsConfirmedFemaleCastAfterActorMerge(t *testing.T) {
+	avwho := &sourceStub{id: "avwho", fetch: func(_ context.Context, code string) (domain.MovieMetadata, error) {
+		m := fixture("avwho", code, "Official-ish title")
+		m.Detail.Actors = []domain.Actor{{Provider: "avwho", ID: "松永さな", Name: "松永さな", Gender: "female"}}
+		m.FemaleCast = []string{"松永さな"}
+		return m, nil
+	}}
+	fanza := &sourceStub{id: "fanza", fetch: func(_ context.Context, code string) (domain.MovieMetadata, error) {
+		m := fixture("fanza", code, "FANZA title")
+		m.Detail.Actors = []domain.Actor{{Provider: "fanza", ID: "1", Name: "松永さな", Gender: "female"}}
+		return m, nil
+	}}
+	s := newTestService(t, avwho, fanza)
+	m, err := s.Resolve(t.Context(), domain.MovieRef{Code: "WANZ-889"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(m.FemaleCast, []string{"松永さな"}) {
+		t.Fatalf("female cast = %v", m.FemaleCast)
+	}
+	if len(m.Detail.Actors) != 1 || m.Detail.Actors[0].Provider != "fanza" {
+		t.Fatalf("actors = %+v, want the deduplicated FANZA actor", m.Detail.Actors)
+	}
+}
+
+// Once avwho confirms a cast, its actress list replaces the union from other
+// sources; same-name entries keep their best available ID/avatar.
+func TestResolveRestrictsCastToConfirmedFemaleCast(t *testing.T) {
+	avwho := &sourceStub{id: "avwho", fetch: func(_ context.Context, code string) (domain.MovieMetadata, error) {
+		m := fixture("avwho", code, "title")
+		m.Detail.Actors = []domain.Actor{{Provider: "avwho", ID: "https://avwho.com/actress/matsunaga", Name: "松永さな", Gender: "female"}}
+		m.FemaleCast = []string{"松永さな"}
+		return m, nil
+	}}
+	fanza := &sourceStub{id: "fanza", fetch: func(_ context.Context, code string) (domain.MovieMetadata, error) {
+		m := fixture("fanza", code, "title")
+		m.Detail.Actors = []domain.Actor{
+			{Provider: "fanza", ID: "1", Name: "松永さな", Gender: "female"},
+			{Provider: "fanza", ID: "2", Name: "黒人", Gender: "male"},
+			{Provider: "r18dev", ID: "3", Name: "Sana Matsunaga", Gender: "unknown"},
+		}
+		return m, nil
+	}}
+	s := newTestService(t, avwho, fanza)
+	m, err := s.Resolve(t.Context(), domain.MovieRef{Code: "WANZ-889"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Detail.Actors) != 1 || m.Detail.Actors[0].Name != "松永さな" || m.Detail.Actors[0].Provider != "fanza" {
+		t.Fatalf("actors = %+v, want only the confirmed actress with FANZA metadata", m.Detail.Actors)
+	}
+	if !slices.Equal(m.FemaleCast, []string{"松永さな"}) {
+		t.Fatalf("female cast = %v", m.FemaleCast)
+	}
+}
+
+// The cast is maintained for actresses only, whether or not a female-only
+// source confirms it: a male performer from FANZA is dropped either way.
+func TestResolveDropsMalePerformersWithoutAvwho(t *testing.T) {
+	fanza := &sourceStub{id: "fanza", fetch: func(_ context.Context, code string) (domain.MovieMetadata, error) {
+		m := fixture("fanza", code, "FANZA title")
+		m.Detail.Actors = []domain.Actor{
+			{Provider: "fanza", ID: "1", Name: "松永さな", Gender: "female"},
+			{Provider: "fanza", ID: "2", Name: "黒人", Gender: "male"},
+		}
+		return m, nil
+	}}
+	s := newTestService(t, fanza)
+	m, err := s.Resolve(t.Context(), domain.MovieRef{Code: "WANZ-889"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Detail.Actors) != 1 || m.Detail.Actors[0].Name != "松永さな" {
+		t.Fatalf("actors = %+v, want only the actress", m.Detail.Actors)
+	}
+}
+
+// avwho is best-effort: a Cloudflare error must not prevent later code layers
+// from resolving through the other sources.
+func TestAvwhoErrorDoesNotStopLaterCodeLayers(t *testing.T) {
+	avwho := &sourceStub{id: "avwho", fetch: func(context.Context, string) (domain.MovieMetadata, error) {
+		return domain.MovieMetadata{}, errors.New("cloudflare challenge")
+	}}
+	official := &sourceStub{id: "fanza", fetch: func(_ context.Context, code string) (domain.MovieMetadata, error) {
+		if code != "CARIB-060326-001" {
+			return domain.MovieMetadata{}, ErrNotFound
+		}
+		return fixture("fanza", code, "resolved on the second layer"), nil
+	}}
+	s := newTestService(t, avwho, official)
+	m, err := s.Resolve(t.Context(), domain.MovieRef{Code: "CARIB-060326-001-C"})
+	if err != nil || m.Detail.Code != "CARIB-060326-001" {
+		t.Fatalf("movie=%+v err=%v; avwho error stopped a later layer", m, err)
+	}
+}
+
+// With the authoritative sources simply missing, a supplemental source's outage
+// is still a not-found, not a scrape failure.
+func TestSupplementalSourceFailuresKeepNotFoundClassification(t *testing.T) {
+	official := &sourceStub{id: "fanza", fetch: func(context.Context, string) (domain.MovieMetadata, error) {
+		return domain.MovieMetadata{}, ErrNotFound
+	}}
+	avwho := &sourceStub{id: "avwho", fetch: func(context.Context, string) (domain.MovieMetadata, error) {
+		return domain.MovieMetadata{}, errors.New("avwho blocked")
+	}}
+	brand := &sourceStub{id: "muramura", fetch: func(context.Context, string) (domain.MovieMetadata, error) {
+		return domain.MovieMetadata{}, errors.New("muramura down")
+	}}
+	s := newTestService(t, official, avwho, brand)
+	if _, err := s.Resolve(t.Context(), domain.MovieRef{Code: "ABP-123"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+// With no authoritative source enabled, a supplemental outage is still a scrape
+// failure: nothing else could have confirmed the title.
+func TestSupplementalOutageWithoutAuthoritativeSourceIsUpstream(t *testing.T) {
+	cause := errors.New("muramura down")
+	brand := &sourceStub{id: "muramura", fetch: func(context.Context, string) (domain.MovieMetadata, error) {
+		return domain.MovieMetadata{}, cause
+	}}
+	s := newTestService(t, brand)
+	_, err := s.Resolve(t.Context(), domain.MovieRef{Code: "ABP-123"})
+	if domain.KindOf(err) != domain.KindUpstream || !errors.Is(err, cause) {
+		t.Fatalf("err = %v, want an upstream failure", err)
+	}
+}
+
+// An authoritative outage can hide a title, so it is reported as a scrape
+// failure that asks about the network instead of a plain miss.
+func TestAuthoritativeSourceFailureSurfacesAsUpstream(t *testing.T) {
+	cause := errors.New("javdb down")
+	official := &sourceStub{id: "fanza", fetch: func(context.Context, string) (domain.MovieMetadata, error) {
+		return domain.MovieMetadata{}, ErrNotFound
+	}}
+	catalogue := &sourceStub{id: "javdb", fetch: func(context.Context, string) (domain.MovieMetadata, error) {
+		return domain.MovieMetadata{}, cause
+	}}
+	s := newTestService(t, official, catalogue)
+	_, err := s.Resolve(t.Context(), domain.MovieRef{Code: "ABP-123"})
+	if domain.KindOf(err) != domain.KindUpstream || !errors.Is(err, cause) {
+		t.Fatalf("err = %v, want an upstream failure", err)
+	}
+}
+
+// A source that answers with an unusable identity is a miss, not a network
+// outage: later code layers and sources can still resolve the movie.
+func TestIncompleteSourceResultCountsAsNotFound(t *testing.T) {
+	official := &sourceStub{id: "fanza", fetch: func(_ context.Context, code string) (domain.MovieMetadata, error) {
+		return fixture("fanza", code, ""), nil
+	}}
+	s := newTestService(t, official)
+	if _, err := s.Resolve(t.Context(), domain.MovieRef{Code: "ABP-123"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
 func newTestService(t *testing.T, sources ...Source) *Service {
 	t.Helper()
 	store, err := database.Open(t.Context(), t.TempDir())
@@ -404,7 +561,7 @@ func TestConcurrentQueriesShareOneFetchAndCallerCancellation(t *testing.T) {
 }
 
 func TestSourceFailureIsRetriedAndCannotDowngradeIdentity(t *testing.T) {
-	source := &sourceStub{id: "fixture"}
+	source := &sourceStub{id: "fanza"}
 	source.fetch = func(_ context.Context, code string) (domain.MovieMetadata, error) {
 		if source.calls.Load() == 1 {
 			return domain.MovieMetadata{}, errors.New("network unavailable")

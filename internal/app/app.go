@@ -46,6 +46,7 @@ import (
 const (
 	offlineSyncInterval  = 30 * time.Second
 	monitorCheckInterval = 5 * time.Minute
+	actorEnrichInterval  = 2 * time.Minute
 	// Bound a remote offline submission after detaching from its caller.
 	offlineSubmitTimeout = 2 * time.Minute
 )
@@ -66,6 +67,7 @@ type App struct {
 	embySvc   *emby.Service
 	library   *library.Service
 	export    *export.Manager
+	actorsSvc *actors.Service
 }
 
 // New initializes all services, database connections, and registers task handlers.
@@ -144,12 +146,14 @@ func New(cfg *config.Config, logger *slog.Logger) (_ *App, err error) {
 	fanza := providers.NewFANZA(proxy)
 	metadataSvc, err := metadata.New(ctx, store.Client,
 		fanza,
+		providers.NewAvwho(proxy),
 		providers.NewFC2(proxy),
 		providers.NewFC2DB(proxy),
 		providers.NewHEYZO(proxy),
 		providers.NewPacopacomama(proxy),
 		providers.NewJavDB(catalogueSvc),
 		providers.NewJavBus(javbusClient, proxy),
+		providers.NewJavBooks(proxy),
 		providers.NewR18(proxy),
 		providers.NewOnePondo(proxy),
 		providers.NewCodeAV(proxy),
@@ -202,18 +206,13 @@ func New(cfg *config.Config, logger *slog.Logger) (_ *App, err error) {
 		logger.Info("merged duplicate actor profiles", "count", merged)
 	}
 	monitorSvc := monitor.New(store.Client, catalogueSvc, fanza, followedActor(actorsSvc), taskSvc)
-	syncActors := cfg.EmbySyncActors
 	embySvc, err := emby.NewService(ctx, store.Client, emby.Config{
-		Enabled:    cfg.EmbyEnabled,
-		ServerURL:  cfg.EmbyServerURL,
-		APIKey:     cfg.EmbyAPIKey,
-		MediaPath:  cfg.EmbyMediaPath,
-		LocalDir:   cfg.EmbyDir,
-		SyncActors: &syncActors,
-		PublicURL:  cfg.PublicURL,
+		LocalDir:  cfg.EmbyDir,
+		PublicURL: cfg.PublicURL,
 	}, emby.Dependencies{
 		GFriends:          gfriendsClient,
 		Media:             metadataSvc,
+		Avatars:           actorsSvc,
 		ExportManager:     exportMgr,
 		ScheduleLocalScan: libSvc.ScheduleLocalScan,
 	})
@@ -241,7 +240,7 @@ func New(cfg *config.Config, logger *slog.Logger) (_ *App, err error) {
 
 	router := api.NewRouter(api.Dependencies{
 		Logger:         logger,
-		Access:         api.NewAccessGateService(cfg.AccessPassword, cfg.JWTSecret),
+		Access:         api.NewAccessGateService(cfg.AccessPassword, ""),
 		Catalogue:      catalogueSvc,
 		Metadata:       metadataSvc,
 		Drive:          driveSvc,
@@ -287,6 +286,7 @@ func New(cfg *config.Config, logger *slog.Logger) (_ *App, err error) {
 		embySvc:   embySvc,
 		library:   libSvc,
 		export:    exportMgr,
+		actorsSvc: actorsSvc,
 	}, nil
 }
 
@@ -329,6 +329,14 @@ func (a *App) Run(ctx context.Context) error {
 	})
 	workers.Go(func() {
 		tasks.RunPeriodic(ctx, a.logger, "monitor", monitorCheckInterval, nil, a.monitors.Check)
+	})
+	workers.Go(func() {
+		tasks.RunPeriodic(ctx, a.logger, "actor enrich", actorEnrichInterval, nil, a.actorsSvc.EnrichPending)
+	})
+	workers.Go(func() {
+		// av-league paces itself at one request a minute, so its queue needs its
+		// own worker instead of sharing a round budget with the quick providers.
+		tasks.RunPeriodic(ctx, a.logger, "actor enrich slow", actorEnrichInterval, nil, a.actorsSvc.EnrichSlowProviders)
 	})
 
 	serverError := make(chan error, 1)

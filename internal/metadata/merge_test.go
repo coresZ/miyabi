@@ -107,6 +107,29 @@ func TestMergeKeepsPreviewThumbnails(t *testing.T) {
 	}
 }
 
+// Tags come from the highest-priority source that has them, so one tag is not
+// stored once per language.
+func TestMergeKeepsTagsFromTheFirstSourceThatHasThem(t *testing.T) {
+	official := completeFixture("fanza", "ABP-123")
+	catalogue := completeFixture("javdb", "ABP-123")
+	catalogue.Detail.Tags = []domain.Tag{{Provider: "javdb", ID: "t1", Name: "中出"}}
+	got := merge([]domain.MovieMetadata{official, catalogue})
+	if len(got.Detail.Tags) != 1 || got.Detail.Tags[0].Provider != "fanza" || got.Detail.FieldSources["tags"] != "fanza" {
+		t.Fatalf("tags=%+v sources=%+v", got.Detail.Tags, got.Detail.FieldSources)
+	}
+}
+
+// A later source still supplies tags when the preferred one has none.
+func TestMergeUsesLaterSourceTagsWhenPreferredHasNone(t *testing.T) {
+	official := completeFixture("fanza", "ABP-123")
+	official.Detail.Tags = nil
+	catalogue := completeFixture("javdb", "ABP-123")
+	got := merge([]domain.MovieMetadata{official, catalogue})
+	if len(got.Detail.Tags) != 1 || got.Detail.Tags[0].Provider != "javdb" || got.Detail.FieldSources["tags"] != "javdb" {
+		t.Fatalf("tags=%+v sources=%+v", got.Detail.Tags, got.Detail.FieldSources)
+	}
+}
+
 func TestMergeFillsMissingActorAvatarAndAdoptsItsSource(t *testing.T) {
 	official := completeFixture("fanza", "ABP-123")
 	official.Detail.Actors = []domain.Actor{{Provider: "fanza", ID: "fanza-actor", Name: "Shared Actor"}}
@@ -139,6 +162,70 @@ func TestMergeKeepsActorIdentityThatAlreadyHasAnAvatar(t *testing.T) {
 	got := merge([]domain.MovieMetadata{official, catalogue})
 	if len(got.Detail.Actors) != 1 || got.Detail.Actors[0].Provider != "fanza" ||
 		got.Detail.Actors[0].Avatar != "https://pics.dmm.co.jp/avatar.jpg" {
+		t.Fatalf("actors=%+v", got.Detail.Actors)
+	}
+}
+
+// Sources spell the same actress with or without a space between family and
+// given name; merge must use the actor catalog's key so she appears once.
+func TestMergeFoldsActorSpellingsThatDifferOnlyByWhitespace(t *testing.T) {
+	official := completeFixture("fanza", "ABP-123")
+	official.Detail.Actors = []domain.Actor{{Provider: "fanza", ID: "1061586", Name: "森日向子"}}
+	catalogue := completeFixture("avmoo", "ABP-123")
+	catalogue.Detail.Actors = []domain.Actor{{Provider: "avmoo", ID: "njeypjk", Name: "森日　向子"}}
+	got := merge([]domain.MovieMetadata{official, catalogue})
+	if len(got.Detail.Actors) != 1 || got.Detail.Actors[0].Provider != "fanza" {
+		t.Fatalf("actors=%+v", got.Detail.Actors)
+	}
+}
+
+// avwho's confirmed cast must match actor spellings that differ only by
+// whitespace, instead of dropping the actress.
+func TestConfirmedActorsIgnoresWhitespaceDifferences(t *testing.T) {
+	actors := []domain.Actor{
+		{Provider: "fanza", ID: "1", Name: "松永 さな", Gender: "female"},
+		{Provider: "fanza", ID: "2", Name: "黒人", Gender: "male"},
+	}
+	got := confirmedActors(actors, []string{"松永さな"})
+	if len(got) != 1 || got[0].ID != "1" {
+		t.Fatalf("confirmed actors=%+v", got)
+	}
+}
+
+// A FANZA actress id is a DMM id shared with r18.dev that bridges actor
+// profiles and follows, so merge keeps it even when another source has the
+// avatar FANZA lacks.
+func TestMergeKeepsSharedActorIDOverAnotherSourcesAvatar(t *testing.T) {
+	official := completeFixture("fanza", "ABP-123")
+	official.Detail.Actors = []domain.Actor{{Provider: "fanza", ID: "1030262", Name: "三上悠亜", Gender: "female"}}
+	catalogue := completeFixture("javbus", "ABP-123")
+	catalogue.Detail.Actors = []domain.Actor{{
+		Provider: "javbus", ID: "okq", Name: "三上悠亜",
+		Avatar: "https://www.javbus.com/pics/actress/okq_a.jpg",
+	}}
+	got := merge([]domain.MovieMetadata{official, catalogue})
+	want := domain.Actor{Provider: "fanza", ID: "1030262", Name: "三上悠亜", Gender: "female"}
+	if len(got.Detail.Actors) != 1 || !reflect.DeepEqual(got.Detail.Actors[0], want) ||
+		got.Detail.FieldSources["actors"] != "fanza" {
+		t.Fatalf("actors=%+v sources=%+v", got.Detail.Actors, got.Detail.FieldSources)
+	}
+}
+
+// The cast is maintained for actresses only: male performers are dropped even
+// when their source has the only avatar, and no matter which source answers.
+func TestMergeDropsMalePerformers(t *testing.T) {
+	official := completeFixture("fanza", "ABP-123")
+	official.Detail.Actors = []domain.Actor{
+		{Provider: "fanza", ID: "1", Name: "松永さな", Gender: "female"},
+		{Provider: "fanza", ID: "5001", Name: "男優", Gender: "male"},
+	}
+	catalogue := completeFixture("javdb", "ABP-123")
+	catalogue.Detail.Actors = []domain.Actor{{
+		Provider: "javdb", ID: "m1", Name: "男優", Gender: "male",
+		Avatar: "https://c0.jdbstatic.com/actress/m1.jpg",
+	}}
+	got := merge([]domain.MovieMetadata{official, catalogue})
+	if len(got.Detail.Actors) != 1 || got.Detail.Actors[0].Name != "松永さな" {
 		t.Fatalf("actors=%+v", got.Detail.Actors)
 	}
 }

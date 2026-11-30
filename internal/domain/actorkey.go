@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -16,6 +18,34 @@ func NormalizeActorName(name string) string {
 		}
 		return r
 	}, name)
+}
+
+// actorIDNamespaces maps providers that share one actor id space. FANZA and
+// r18.dev both use DMM actress ids, so the same id names the same person.
+var actorIDNamespaces = map[string]string{
+	"fanza":  "dmm",
+	"r18dev": "dmm",
+}
+
+// ActorIDProviders lists the providers whose ids can bridge actor profiles.
+func ActorIDProviders() []string {
+	return slices.Sorted(maps.Keys(actorIDNamespaces))
+}
+
+// SharedActorID returns the namespace-qualified id that links one actor across
+// providers. It returns "" when the provider has no shared namespace or the id
+// is not numeric.
+func SharedActorID(provider, sourceID string) string {
+	namespace, ok := actorIDNamespaces[provider]
+	if !ok || sourceID == "" {
+		return ""
+	}
+	for _, r := range sourceID {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return namespace + ":" + sourceID
 }
 
 // SplitActorName separates a provider spelling that appends former names in

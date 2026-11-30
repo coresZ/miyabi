@@ -13,12 +13,14 @@ import { SourceToggleList } from './source-toggle-list'
 
 const descriptions: Record<string, string> = {
   fanza: '官方封面、预览图和影片资料',
+  avwho: '根据品番补充演员数据',
   fc2: '官方封面、预览图和影片资料',
   fc2db: 'FC2 备用数据库',
   heyzo: '官方封面、预览图和影片资料',
   pacopacomama: '官方封面、预览图和影片资料',
   javdb: '社区来源，补充影片资料与封面',
   javbus: '社区来源，补充影片资料与封面',
+  javbooks: '社区来源，补充影片资料、演员头像与图片',
   jav321: '社区来源，补充影片资料与封面',
   avmoo: '社区来源，补充影片资料、演员头像与图片',
   tokyohot: '官方封面、预览图和影片资料',
